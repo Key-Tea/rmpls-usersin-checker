@@ -1,0 +1,105 @@
+name: collect-and-deploy
+
+# One workflow on purpose: pushes made with GITHUB_TOKEN don't trigger other workflows,
+# so collect -> commit -> build -> deploy must happen in the same run.
+on:
+  schedule:
+    - cron: '*/10 * * * *'   # UTC; GitHub may delay or skip runs under load
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Get-UsersIn.ps1
+      - Build-Chart.ps1
+      - chart-template.html
+      - tests/**
+      - .github/workflows/collect-and-deploy.yml
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+env:
+  TZ: Europe/Warsaw   # both scripts use local time (timestamps, "today")
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      reading_exit: ${{ steps.collect.outputs.exit_code }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out data branch
+        uses: actions/checkout@v4
+        with:
+          ref: data
+          path: data-branch
+
+      - name: Collect reading
+        id: collect
+        if: github.event_name != 'push'
+        shell: bash
+        env:
+          REMPLUS_LOGIN: ${{ secrets.REMPLUS_LOGIN }}
+          REMPLUS_PASSWORD: ${{ secrets.REMPLUS_PASSWORD }}
+        run: |
+          # A failed reading still appends an error row; keep going so it gets committed and charted.
+          set +e
+          pwsh -NoProfile ./Get-UsersIn.ps1 -CsvPath ./data-branch/users_in.csv -MaxJitterSeconds 30
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "Get-UsersIn.ps1 exit code: $code"
+
+      - name: Commit reading to data branch
+        if: github.event_name != 'push'
+        working-directory: data-branch
+        shell: bash
+        run: |
+          git add users_in.csv
+          if git diff --cached --quiet; then
+            echo "No new reading to commit."
+            exit 0
+          fi
+          ts=$(tail -n 1 users_in.csv | cut -d, -f1)
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "reading $ts"
+          git push origin HEAD:data
+
+      - name: Test site build
+        shell: pwsh
+        run: ./tests/Test-BuildSite.ps1
+
+      - name: Build site
+        shell: pwsh
+        run: ./Build-Chart.ps1 -All -CsvPath ./data-branch/users_in.csv -OutDir ./_site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      # Last step, after the site is deployed: make a failed reading visible in the Actions UI.
+      - name: Fail if the reading failed
+        if: needs.build.outputs.reading_exit != '' && needs.build.outputs.reading_exit != '0'
+        run: |
+          echo "::error::Get-UsersIn.ps1 failed (exit ${{ needs.build.outputs.reading_exit }}); the error row was committed."
+          exit 1

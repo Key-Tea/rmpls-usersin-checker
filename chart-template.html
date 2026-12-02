@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+__REFRESH__
+<title>Rem Plus – people in club – __DATE__</title>
+<style>
+  :root {
+    --surface: #ffffff; --text: #191919; --text-2: #666666;
+    --grid: #e6e6e6; --axis: #bdbdbd; --series: #257de0; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
+      --grid: #2e2e2e; --axis: #4a4a4a; --series: #338ced; --critical: #eb6263;
+    }
+  }
+  html, body { margin: 0; background: var(--surface); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 24px 20px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+  .meta { color: var(--text-2); margin: 0 0 20px; }
+  .now { color: var(--text); font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 6px; }
+  #chart { position: relative; }
+  svg { display: block; width: 100%; height: 360px; overflow: visible; }
+  svg text { fill: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--text);
+    border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; white-space: nowrap;
+    font-variant-numeric: tabular-nums; transform: translate(-50%, -100%); display: none; }
+  details { margin-top: 20px; color: var(--text-2); }
+  table { border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  td, th { padding: 2px 12px 2px 0; text-align: left; color: var(--text); }
+  .err { color: var(--text-2); }
+  nav.days { display: flex; gap: 16px; margin: 0 0 12px; }
+  nav.days a { color: var(--series); text-decoration: none; }
+  nav.days a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<main>
+  <nav class="days">
+    __PREV__
+    __TODAY_LINK__
+    __NEXT__
+  </nav>
+  <h1>People in club · __DATE__</h1>
+  <p class="meta"><span class="now" id="now">–</span><span id="nowLabel"></span></p>
+  <div id="chart"><svg id="svg" role="img" aria-label="Number of people in club over the day"></svg><div class="tip" id="tip"></div></div>
+  <details><summary>Readings table</summary><table id="table"><thead><tr><th>Time</th><th>People</th><th>Error</th></tr></thead><tbody></tbody></table></details>
+  <p class="meta" style="margin-top:16px">Generated __GENERATED____RELOAD_NOTE__</p>
+</main>
+<script>
+const DATA = __DATA__;   // [{s: seconds since midnight, v: number|null, e: error}]
+const pad = n => String(n).padStart(2, '0');
+const hhmm = s => pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s % 3600 / 60));
+const ok = DATA.filter(d => d.v !== null);
+const failed = DATA.length - ok.length;
+
+// Headline: latest successful reading
+if (ok.length) {
+  const last = ok[ok.length - 1];
+  document.getElementById('now').textContent = last.v;
+  document.getElementById('nowLabel').textContent = 'people at ' + hhmm(last.s) +
+    ` · ${ok.length} readings` + (failed ? ` · ${failed} failed` : '');
+} else {
+  document.getElementById('nowLabel').textContent = DATA.length ? `no successful readings (${failed} failed)` : 'no readings for this day yet';
+}
+
+// Table view
+const tbody = document.querySelector('#table tbody');
+for (const d of DATA.slice().reverse()) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${hhmm(d.s)}:${pad(d.s % 60)}</td><td>${d.v ?? '–'}</td><td class="err"></td>`;
+  tr.lastChild.textContent = d.e || '';
+  tbody.appendChild(tr);
+}
+
+function niceMax(v) {
+  if (v <= 5) return 5;
+  const step = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * step >= v) return m * step;
+}
+
+function draw() {
+  const svg = document.getElementById('svg');
+  const W = svg.clientWidth, H = svg.clientHeight;
+  const M = { l: 36, r: 12, t: 12, b: 28 };
+  const iw = W - M.l - M.r, ih = H - M.t - M.b;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = '';
+  if (!ok.length) return;
+
+  // X: whole hours spanning the readings (at least 1 h)
+  let x0 = Math.floor(DATA[0].s / 3600) * 3600;
+  let x1 = Math.ceil((DATA[DATA.length - 1].s + 1) / 3600) * 3600;
+  if (x1 - x0 < 3600) x1 = x0 + 3600;
+  const yMax = niceMax(Math.max(...ok.map(d => d.v)));
+  const X = s => M.l + (s - x0) / (x1 - x0) * iw;
+  const Y = v => M.t + ih - v / yMax * ih;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, parent = svg) => {
+    const e = document.createElementNS(ns, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    parent.appendChild(e); return e;
+  };
+
+  // Grid + Y labels
+  for (let i = 0; i <= 5; i++) {
+    const v = yMax / 5 * i, y = Y(v);
+    el('line', { x1: M.l, x2: W - M.r, y1: y, y2: y, stroke: i ? 'var(--grid)' : 'var(--axis)', 'stroke-width': 1 });
+    el('text', { x: M.l - 8, y: y + 4, 'text-anchor': 'end' }).textContent = Math.round(v * 10) / 10;
+  }
+  // X labels: every hour, thinned to fit
+  const hours = (x1 - x0) / 3600;
+  const every = Math.max(1, Math.ceil(hours / Math.max(1, Math.floor(iw / 60))));
+  const stepS = hours <= 1 ? 600 : 3600 * every;   // 10-min ticks when looking at a single hour
+  for (let s = x0; s <= x1; s += stepS) {
+    el('text', { x: X(s), y: H - 8, 'text-anchor': 'middle' }).textContent = hhmm(s);
+  }
+
+  // Line, broken at failed readings
+  let d = '', pen = false;
+  for (const p of DATA) {
+    if (p.v === null) { pen = false; continue; }
+    d += (pen ? 'L' : 'M') + X(p.s).toFixed(1) + ' ' + Y(p.v).toFixed(1);
+    pen = true;
+  }
+  el('path', { d, fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+  if (ok.length === 1) el('circle', { cx: X(ok[0].s), cy: Y(ok[0].v), r: 4, fill: 'var(--series)' });
+  // Failed readings: small marks on the baseline
+  for (const p of DATA) if (p.v === null)
+    el('line', { x1: X(p.s), x2: X(p.s), y1: Y(0), y2: Y(0) - 6, stroke: 'var(--critical)', 'stroke-width': 2 });
+
+  // Hover: crosshair + dot + tooltip on nearest reading
+  const cross = el('line', { y1: M.t, y2: M.t + ih, stroke: 'var(--axis)', 'stroke-width': 1, visibility: 'hidden' });
+  const dot = el('circle', { r: 5, fill: 'var(--series)', stroke: 'var(--surface)', 'stroke-width': 2, visibility: 'hidden' });
+  const tip = document.getElementById('tip');
+  const hit = el('rect', { x: M.l, y: M.t, width: iw, height: ih, fill: 'transparent' });
+  hit.addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect();
+    const s = x0 + (ev.clientX - r.left - M.l) / iw * (x1 - x0);
+    let best = DATA[0];
+    for (const p of DATA) if (Math.abs(p.s - s) < Math.abs(best.s - s)) best = p;
+    const cx = X(best.s);
+    cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
+    if (best.v !== null) {
+      dot.setAttribute('cx', cx); dot.setAttribute('cy', Y(best.v)); dot.setAttribute('visibility', 'visible');
+      tip.textContent = `${hhmm(best.s)} · ${best.v} people`;
+    } else {
+      dot.setAttribute('visibility', 'hidden');
+      tip.textContent = `${hhmm(best.s)} · reading failed`;
+    }
+    tip.style.left = cx + 'px';
+    tip.style.top = (best.v !== null ? Y(best.v) - 10 : Y(0) - 14) + 'px';
+    tip.style.display = 'block';
+  });
+  hit.addEventListener('mouseleave', () => {
+    cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.style.display = 'none';
+  });
+}
+draw();
+addEventListener('resize', draw);
+</script>
+</body>
+</html>
